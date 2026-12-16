@@ -1,0 +1,50 @@
+# Secrets in the commits of a pull request: warning only, never blocks the merge.
+# Self-contained on a GitHub-hosted runner because this repository is public: no self-hosted runner, no private
+# reusable workflow. The token is read-only (a PR from a fork runs this too) and findings are annotations with the
+# value redacted. Rules come from the BASE commit, so a PR cannot allowlist itself.
+name: gitleaks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: gitleaks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks (PR commits)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          VERSION: 8.21.2
+          SHA256: 5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba
+        run: |
+          set +e
+          cd "$RUNNER_TEMP" || exit 0
+          tgz="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 60 -O "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${tgz}" \
+            && echo "${SHA256}  ${tgz}" | sha256sum -c - && tar -xzf "$tgz" gitleaks \
+            || { echo "::warning title=gitleaks::download or checksum failed, NOT evaluated"; exit 0; }
+          cd "$GITHUB_WORKSPACE" || exit 0
+          git show "${BASE_SHA}:.gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml" 2>/dev/null \
+            || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gitleaks.toml"
+          rep="$RUNNER_TEMP/report.json"
+          "$RUNNER_TEMP/gitleaks" detect --source . --config "$RUNNER_TEMP/gitleaks.toml" \
+            --log-opts "${BASE_SHA}..${HEAD_SHA}" --redact --no-banner \
+            --report-format json --report-path "$rep" --exit-code 0
+          rc=$?
+          if [ "$rc" -ne 0 ] || [ ! -s "$rep" ] || ! n=$(jq -e 'length' "$rep" 2>/dev/null); then
+            echo "::warning title=gitleaks::scan failed rc=$rc, NOT evaluated"; exit 0
+          fi
+          echo "rc=$rc findings=$n"
+          jq -r 'def esc: tostring | gsub("[%\r\n,:|`]"; "_");
+            .[] | "::warning file=\(.File|esc),line=\(.StartLine),title=gitleaks::\(.RuleID|esc) (commit \(.Commit[0:8]|esc))"' "$rep"
+          exit 0

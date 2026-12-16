@@ -464,6 +464,8 @@ This is a community-driven project and contributions are what make open source a
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
 
+Every pull request is scanned for keys and passwords with [gitleaks](https://github.com/gitleaks/gitleaks). It only warns; if it finds a real secret, rotate it, because deleting the line is not enough.
+
 ---
 
 ## 📣 Stay Connected
